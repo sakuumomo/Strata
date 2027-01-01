@@ -231,6 +231,16 @@ inline std::vector<ConversationCheckpoint> conversation_checkpoints_prefixing(
     return out;
 }
 
+// One later stage: everything the append lineage's chain framing records about it and everything a restore
+// must match.  The upstream staged format (stage_images) carries its stages as whole nested images instead;
+// this table belongs to the chain-framing preamble (SessionAppendPlan.stage_table, put_payload/get_payload).
+struct SessionStageGeom {
+    int64_t layer_lo = 0, layer_hi = 0;   // the stage's own layer range
+    int64_t qsa_alloc = 0, gdn_alloc = 0; // its session carve sizes
+    bool draft = false;                   // its K/V group ends with the draft layer's source
+    bool operator==(const SessionStageGeom&) const = default;
+};
+
 struct SavedConversation {
     // Runtime compatibility only; NOT a model/weights identity or disk schema.
     std::array<int64_t, 18> geometry{};
@@ -248,6 +258,9 @@ struct SavedConversation {
     uint32_t gdsf_hits = 0;
     // with a layer split, the later stages' own images, one per stage, in stage order
     std::vector<SavedConversation> stage_images;
+    // chain framing only (the append lineage's preamble): the file's later-stage geometry, in stage order.
+    // A v1 save, a staged v3 save and a park image leave this empty.
+    std::vector<SessionStageGeom> stage_table;
     // STRATA_PARK_ASYNC: set while a background copy fills this image's K/V; its deleter waits for that copy, and as
     // one of the last members it runs before any buffer is freed (whichever copy of the image goes last)
     std::shared_ptr<void> pending;

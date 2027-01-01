@@ -1203,7 +1203,7 @@ int main() {
         lim.max_kv_layers = 3;
         lim.max_stages = 1;
         lim.max_state_bytes = {4099, 77, 301, 64, 8};
-        lim.max_stage_state_bytes = {{999, 7, 11, 3, 2}};
+        lim.stage_limits = {{{0, 0}, {999, 7, 11, 3, 2}, {}}};
         lim.max_kv_bytes.assign(3, {18ull << 20, 8192, 1024, 1024, 8192});
         struct FakeAdmit {
             int calls = 0;

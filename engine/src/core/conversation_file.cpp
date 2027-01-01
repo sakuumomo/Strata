@@ -1322,6 +1322,26 @@ bool has_stage_parts(const SavedConversation& s) {
     return false;
 }
 
+// chain-framing stage consistency (checked before any disk access): every checkpoint carries exactly one stage
+// part per stage-table entry, and a part has no parts of its own.  `why` names the first violation.  The chain
+// framing's writer emits these tails and its reader (the framing walk and get_checkpoint) verifies them; the
+// upstream staged v1/v3 formats refuse stage parts outright (has_stage_parts above).
+bool stage_parts_consistent(const SavedConversation& s, std::string& why) {
+    auto one = [&](const ConversationCheckpoint& c, const char* what) -> bool {
+        if (c.stage_parts.size() != s.stage_table.size()) {
+            why = std::string("a ") + what + " checkpoint whose stage parts count does not match the stage table";
+            return false;
+        }
+        for (const auto& p : c.stage_parts)
+            if (!p.stage_parts.empty()) { why = "nested stage parts"; return false; }
+        return true;
+    };
+    if (!one(s.live, "live")) return false;
+    for (const auto& c : s.checkpoints)
+        if (!one(c, "saved")) return false;
+    return true;
+}
+
 // header v1/v3, little-endian: magic[8] version:u32 header_size:u32 model:u64 config:u64 payload:u64 reserved:u64[2]
 // header_hash:u64 (session_hash64 of bytes 0..55, seed 0)
 void header_bytes(uint8_t* h, const SessionFileIdentity& id, uint64_t payload, uint32_t version) {
@@ -2199,8 +2219,8 @@ struct V3Walk {
         for (uint64_t k = 0; k < nparts; ++k) {
             static constexpr std::array<uint64_t, 5> kOpen{UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX,
                                                            UINT64_MAX};
-            const auto& kmax = k < in.limits.max_stage_state_bytes.size()
-                                   ? in.limits.max_stage_state_bytes[(size_t) k]
+            const auto& kmax = k < in.limits.stage_limits.size()
+                                   ? in.limits.stage_limits[(size_t) k].max_state_bytes
                                    : kOpen;
             ConversationCheckpoint part;
             if (!live_mutable(part, parts[(size_t) k], 0, kmax, true)) return false;  // parts hold no parts
@@ -3195,8 +3215,8 @@ uint64_t session_read_streaming_peak_bytes(const SessionReadLimits& limits, uint
     uint64_t per_record = 0;
     for (size_t a = 0; a < 5; ++a) {
         uint64_t cap = limits.max_state_bytes[a];
-        for (const auto& part : limits.max_stage_state_bytes)
-            if (a < part.size() && part[a] > cap) cap = part[a];
+        for (const auto& sl : limits.stage_limits)
+            if (a < sl.max_state_bytes.size() && sl.max_state_bytes[a] > cap) cap = sl.max_state_bytes[a];
         if (cap == open) return open;
         per_record = add(per_record, cap);
         if (per_record == open) return open;

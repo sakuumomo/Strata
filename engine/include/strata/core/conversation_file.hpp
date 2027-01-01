@@ -435,6 +435,9 @@ struct SessionReadLimits {
     // per later stage (0-based): its layer range, running-state bounds and per-K/V-layer bounds.  A stage past the
     // end of the list is bounded by the payload only.
     std::vector<SessionStageLimits> stage_limits;
+    // the runtime's later-stage geometry (empty vector: a single-device runtime): a chain-framing file whose stage
+    // table differs from this is refused before its state arrays are read.  nullopt: not compared (test default).
+    std::optional<std::vector<SessionStageGeom>> stages;
     // the RAM PREFLIGHT: asked once the header and identity match and before any payload allocation, with what the
     // parse holds at its peak (session_read_peak_bytes); false refuses the file.  Not a reservation.
     std::function<bool(uint64_t need_bytes, std::string& why)> admit;

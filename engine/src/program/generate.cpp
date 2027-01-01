@@ -32018,9 +32018,18 @@ int main(int argc, char** argv) {
                             // runtime could not restore never earns an append plan, and the walk allocates
                             // nothing past them.
                             strata::core::SessionReadLimits plan_limits;
-                            const bool limits_ok = strata::core::conversation_session_read_limits_split(
-                                plan_limits, carves, g, draft_of, session_draft, (uint64_t) o.max_context,
+                            bool limits_ok = strata::core::conversation_session_read_limits(
+                                plan_limits, ss, g, draft0, (uint64_t) o.max_context,
                                 (uint64_t) std::max(o.prompt_cache, 1), perr);
+                            for (size_t k = 0; k < n_st && limits_ok; ++k) {
+                                strata::core::SessionReadLimits::SessionStageLimits sl;
+                                if (!strata::core::conversation_stage_read_limits(
+                                        sl, stages[k]->ss, g, draft_of(k), (uint64_t) o.max_context, perr))
+                                    limits_ok = false;
+                                else
+                                    plan_limits.stage_limits.push_back(std::move(sl));
+                            }
+                            if (limits_ok) plan_limits.max_stages = n_st;
                             const bool have_plan =
                                 limits_ok && strata::core::session_file_append_plan(path, id, plan, perr, plan_limits);
                             std::string gwhy;
@@ -32125,8 +32134,8 @@ int main(int argc, char** argv) {
                                 need, floor, o.session_save_reclaim, streaming, reclaimed, checks, conversations,
                                 tail_ckpt_len, [] { return strata::core::sample_host_memory(); }, {}, why);
                         };
-                        if (!strata::core::conversation_session_read_limits_split(
-                                limits, carves, g, draft_of, session_draft, (uint64_t) o.max_context,
+                        if (!strata::core::conversation_session_read_limits(
+                                limits, ss, g, draft0, (uint64_t) o.max_context,
                                 (uint64_t) std::max(o.prompt_cache, 1), err)) {
                             refuse(err, strata::core::SessionError::io);
                             continue;
@@ -32156,8 +32165,8 @@ int main(int argc, char** argv) {
                             size_t at = 0;
                             for (size_t k = 0; k < sessions.size(); ++k) {
                                 const size_t layers = (size_t) std::max<int64_t>(sessions[k]->qsa_alloc, 0);
-                                groups.push_back({at, layers + (draft_of[k] ? 1 : 0)});
-                                at += layers + (draft_of[k] ? 1 : 0);
+                                groups.push_back({at, layers + (draft_of(k) ? 1 : 0)});
+                                at += layers + (draft_of(k) ? 1 : 0);
                             }
                             const size_t total = at;
                             size_t synced_stage = (size_t) -1;   // the stage whose device is quiesced
@@ -32235,12 +32244,12 @@ int main(int argc, char** argv) {
                                     fail_kind = strata::core::SessionError::io;
                                     return false;
                                 }
-                                const size_t layers = groups[k].second - (draft_of[k] ? 1 : 0);
+                                const size_t layers = groups[k].second - (draft_of(k) ? 1 : 0);
                                 const bool ok = local < layers
                                                   ? strata::core::conversation_kv_restore(
                                                         kv, sessions[k]->qsa_states[(size_t) sessions[k]->qsa_ord0 + local],
                                                         g, upto, true, err)
-                                                  : strata::core::conversation_kv_restore(kv, *session_draft, g, upto,
+                                                  : strata::core::conversation_kv_restore(kv, *draft_of(k), g, upto,
                                                                                           false, err);
                                 if (!ok) {
                                     fail_why = err;

@@ -1382,7 +1382,9 @@ def ladder_config_of(cfg: dict, engine, slot_save_path) -> LadderConfig:
 
     def _num_or_none(key):
         # The nullable variant of _num (unload-works Task 3): an absent key or an explicit `null` keeps None
-        # (the adaptive quiet gate); anything else converts like _num, same refusal naming key and value.
+        # (the adaptive quiet gate); anything else converts like _num, same refusal naming key and value -
+        # and the same 0248 >= 0 bound (pre_save_idle_s is a quiet timeout: 0 keeps its meaning, a negative
+        # is refused the way a non-number is).
         # Final review C: a JSON boolean is not a number - float(False) would silently mean 0.0 (fire on any
         # idle moment) and float(True) 1.0 - so a bool is refused with the same wording as a non-number.
         raw = block.get(key)
@@ -1391,9 +1393,12 @@ def ladder_config_of(cfg: dict, engine, slot_save_path) -> LadderConfig:
         if isinstance(raw, bool):
             raise SystemExit(f'[strata] config "session_ladder" key "{key}" must be a number: {raw!r}')
         try:
-            return float(raw)
+            val = float(raw)
         except (TypeError, ValueError):
             raise SystemExit(f'[strata] config "session_ladder" key "{key}" must be a number: {raw!r}')
+        if val < 0:
+            raise SystemExit(f'[strata] config "session_ladder" key "{key}" must be a number >= 0: {raw!r}')
+        return val
 
     return LadderConfig(enabled=True, slot_save_path=slot_save_path,
                         park_budget_mib=conversation_cache_mib(engine),
@@ -8909,11 +8914,11 @@ class Service:
             engine["reasoning_efforts"] = list(self.template.hy4_efforts)
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
         parked = self.conv_log.poll(getattr(self.engine, "log_path", None), getattr(self.engine, "log_start", None))
-        return {"instance_id": getattr(self, "instance_id", None),
-                "engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
         if self.session_ladder is not None and self.session_ladder.cfg.enabled:   # Task 7: the monitor's poll feeds
             for ev in self.conv_log.drain_events():                                 # the ladder's intake too; drain
-        return {"engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
+                self.session_ladder.on_conv_event(ev)                               # consumes each line exactly once
+        return {"instance_id": getattr(self, "instance_id", None),
+                "engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
                 "conversation_cache": conversation_cache_view(engine, hist, totals, parked),
                 "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
                 "hardware_static":
