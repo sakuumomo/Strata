@@ -190,7 +190,6 @@ endif()
 if(STRATA_ENABLE_HIP AND NOT STRATA_HYBRID)
   include(cmake/hip_backend.cmake)
 endif()
-if(STRATA_HYBRID)
 # bench/micro; a source drop without them has nothing to build) and the x86 CPU kernels, which most of the CPU suite drives
 # (arm64 stays off by default: -DSTRATA_BUILD_TESTS=ON still builds what builds there).  GPU tests are registered only
 # when STRATA_ENABLE_CUDA / STRATA_ENABLE_HIP is on, and the configure summary below says which kinds were registered, so
