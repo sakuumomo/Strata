@@ -982,9 +982,6 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
     if (slot != nullptr && !vram_kv_locate(*slot, image.dev_tag, sizes, off)) { slot = nullptr; conversation_park_join(); }
     if (slot != nullptr) {
         for (size_t i = 0; i < src.size(); ++i)
-            if (!transfer(dst[i], static_cast<const uint8_t*>(slot->p) + off[i], sizes[i], error)) return false;
-        if (sizes[4] > 0 && !sync_e12_shadow_quantize(st, image.pooled_rows, false, error)) return false;
-        if (!flush_hip_batch(hip_batch, error)) return false;
             if (!transfer(dst[i], static_cast<const uint8_t*>(slot->p) + off[i], sizes[i], error)) { mark(0); return false; }
         if (sizes[4] > 0 && !sync_e12_shadow_quantize(st, image.pooled_rows, false, error)) { mark(0); return false; }
         if (!flush_hip_batch(hip_batch, error)) { mark(0); return false; }   // replay integration: a failed flush is a partial restore too
@@ -1021,9 +1018,6 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
 #endif
         if (!src[i]->visit(0, src[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
                 return transfer(static_cast<uint8_t*>(dst[i]) + at, p, n, error);
-            })) return false;
-    if (src[4]->size() > 0 && !sync_e12_shadow_quantize(st, image.pooled_rows, false, error)) return false;
-    if (!flush_hip_batch(hip_batch, error)) return false;
             })) { mark(0); return false; }
     if (src[4]->size() > 0 && !sync_e12_shadow_quantize(st, image.pooled_rows, false, error)) { mark(0); return false; }
     if (!flush_hip_batch(hip_batch, error)) { mark(0); return false; }   // replay integration: a failed flush is a partial restore too
@@ -1096,9 +1090,6 @@ bool conversation_kv_restore_prefix(const ConversationKv& image, const QsaState&
     if (slot != nullptr && !vram_kv_locate(*slot, image.dev_tag, sizes, off)) { slot = nullptr; conversation_park_join(); }
     if (slot != nullptr) {
         for (size_t i = 0; i < src.size(); ++i)
-            if (!transfer(dst[i], static_cast<const uint8_t*>(slot->p) + off[i], sizes[i], error)) return false;
-        if (sizes[4] > 0 && !sync_e12_shadow_quantize(st, l.pooled_rows, false, error)) return false;
-        if (!flush_hip_batch(hip_batch, error)) return false;
             if (!transfer(dst[i], static_cast<const uint8_t*>(slot->p) + off[i], sizes[i], error)) { mark(0); return false; }
         if (sizes[4] > 0 && !sync_e12_shadow_quantize(st, l.pooled_rows, false, error)) { mark(0); return false; }
         if (!flush_hip_batch(hip_batch, error)) { mark(0); return false; }   // replay integration: a failed flush is a partial restore too
@@ -1135,9 +1126,6 @@ bool conversation_kv_restore_prefix(const ConversationKv& image, const QsaState&
 #endif
         if (!src[i]->visit(0, sizes[i], [&](const uint8_t* p, size_t n, size_t at) {
                 return transfer(static_cast<uint8_t*>(dst[i]) + at, p, n, error);
-            })) return false;
-    if (sizes[4] > 0 && !sync_e12_shadow_quantize(st, l.pooled_rows, false, error)) return false;
-    if (!flush_hip_batch(hip_batch, error)) return false;
             })) { mark(0); return false; }
     if (sizes[4] > 0 && !sync_e12_shadow_quantize(st, l.pooled_rows, false, error)) { mark(0); return false; }
     if (!flush_hip_batch(hip_batch, error)) { mark(0); return false; }   // replay integration: a failed flush is a partial restore too
