@@ -31869,6 +31869,21 @@ int main(int argc, char** argv) {
                 const size_t n_st = stages.size();
                 const strata::core::QsaState* draft0 = (use_mtp && (n_st == 0 || mtp_first)) ? &mtp.kv_state() : nullptr;
                 auto draft_of = [&](size_t k) -> const strata::core::QsaState* { return draft_stage_kv(k, n_st, mtp_first, use_mtp, mtp.kv_state()); };
+                // The carves a save/restore addresses: the main session, then every later stage's own session in
+                // park's order (the shape park's per-stage capture and restore use), and each carve's own device
+                // (main is the engine's primary device: 0 unless STRATA_PRIMARY_DEVICE moved it, which only a
+                // no-split engine can do; the batch-slot restore's convention).  The draft layer follows park's own
+                // rule (park_current_body's draft0/draft_of): an engine without --mtp has no draft group, and with
+                // one it sits in stage 0's group when there is no split or the drafter sits on the first card, else
+                // in the last stage's.  Replay wiring (ADAPTATION-NOTE 0248): upstream #11316 owns the name
+                // `draft_of` in this scope for exactly that rule (the draft0 / draft_of(k) pair above, kept exactly
+                // as upstream wrote it), so this chain's carve table reads the draft through it instead of carrying
+                // the retired split chain's `stage_draft` vector and `session_draft` pointer; what the append
+                // gate's watermark (#4552) and the streaming restore's stage-group map need is the table itself.
+                std::vector<strata::core::SessionState*> sessions{&ss};
+                for (const auto& st : stages) sessions.push_back(&st->ss);
+                std::vector<int> devices{strata::core::primary_device()};
+                for (const auto& st : stages) devices.push_back(st->dev);
                 if (save) {
                     if (!live_ok || live.empty()) { refuse("no complete session to save"); continue; }
                     size_t bytes = 0, kept = 0;
@@ -32005,11 +32020,18 @@ int main(int argc, char** argv) {
                         // of the committed boundary - every pool rewrite since the last save bumped it (M1-M9).
                         // Metal (spike S2 R6): the window paths bypass the QsaState pools the watermark watches,
                         // so the append path is off there entirely.
-                        bool append_wanted = o.session_save_append;
+                        // Replay wiring (ADAPTATION-NOTE 0248): a staged (#11316) capture is not a chain
+                        // generation.  The chain framing's group carries ONE flat source list over its preamble's
+                        // stage table, while a split save writes #11316's per-stage images: the file layer refuses
+                        // that mixture rather than guessing a table (write_impl / append_impl), so the append
+                        // attempt - and the append-log format it selects for the fallback - belongs to a
+                        // single-image save.  A staged save rides the staged write, exactly as upstream wrote it.
+                        bool append_wanted = o.session_save_append && meta.stage_images.empty();
 #if defined(STRATA_GPU_METAL)
                         append_wanted = false;
 #endif
                         if (append_wanted) {
+                            auto& sources = kv_stages[0];   // stage 0's sources (pushed above): the chain group's flat list
                             wo.use_v3 = true;   // the full-rewrite fallback writes the append-log format too
                             strata::core::SessionAppendPlan plan;
                             std::string perr;
@@ -32053,7 +32075,7 @@ int main(int argc, char** argv) {
                                 std::fprintf(stderr, "strata serve: save gate: full rewrite - %s\n", gwhy.c_str());
                         }
                         if (!appended &&
-                            !strata::core::session_file_write(path, meta, sources, id, bytes, err, wo, &st)) {
+                            !strata::core::session_file_write(path, meta, kv_stages, id, bytes, err, wo, &st)) {
                             refuse(err, st.error, st.published);
                             continue;
                         }

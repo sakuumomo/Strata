@@ -291,24 +291,28 @@ if(STRATA_BUILD_CONVERSATION_TESTS)
   target_include_directories(e12_decode_test PRIVATE include)
   target_compile_features(e12_decode_test PRIVATE cxx_std_17)
   add_test(NAME e12_decode_test COMMAND e12_decode_test)
-  if(STRATA_WITH_LOOP_BUILD)
   # the incremental-save watermark: pure host bookkeeping on SessionState, no device
-  add_executable(session_watermark_test src/core/session_watermark_test.cpp)
-  target_include_directories(session_watermark_test PRIVATE include)
-  add_test(NAME session_watermark_test COMMAND session_watermark_test)
+  # (0248 train ruling, WATERMARK, mirroring the view repair: the test includes session.hpp for the doorbell
+  # fields (kv_first_dirty, session_gate_watermark), and session.hpp unconditionally includes
+  # <cuda_runtime.h> - the test therefore cannot compile in a CPU-only build, and session.hpp is
+  # upstream-owned.  The registration moved to the GPU-side conversation-tests block in
+  # cmake/strata_gpu_engine.cmake, where linking strata_engine provides the hip_compat wiring this include
+  # needs; the CPU block cannot supply it, and a device-guarded registration here compiled the TU without
+  # that wiring and died on the include.  The test itself is untouched.)
   # the session streaming staging: the pinned ring + the knob (injected allocator and join
   # hooks; a fake OS counts the calls, the segment-pool test's pattern)
   add_executable(session_stream_test src/core/session_stream_test.cpp src/core/session_stream.cpp)
   target_include_directories(session_stream_test PRIVATE include)
   add_test(NAME session_stream_test COMMAND session_stream_test)
   # The streaming restore's abort-to-watermark primitives (spec 2026-12-18-session-streaming §2):
-  # the mark capture/abort + the restore lifecycle, CPU-only.  The link set is session_restore_mark.cpp
+  # the mark capture/abort + the restore lifecycle.  The link set is session_restore_mark.cpp
   # (device-free by charter) + shared_kv_pool.cpp (the abort's shared_kv_truncate); the arena's
   # CUDA entry points are stubbed in the test itself — with a null binding they are never reached.
-  add_executable(session_stream_abort_test src/core/session_stream_abort_test.cpp
-                                                src/core/session_restore_mark.cpp src/core/shared_kv_pool.cpp)
-  target_include_directories(session_stream_abort_test PRIVATE include)
-  add_test(NAME session_stream_abort_test COMMAND session_stream_abort_test)
+  # (0248 train ruling, WATERMARK family: the test and both link-set TUs include session.hpp, which
+  # unconditionally includes <cuda_runtime.h> - same wall as session_watermark_test, so the registration
+  # moved to the GPU-side conversation-tests block in cmake/strata_gpu_engine.cmake, where linking
+  # strata_engine wires hip_compat and already compiles both link-set TUs.  The test and its TUs are
+  # untouched; session_stream_admit_test - the device-free ladder TU - stays in the CPU block.)
   # The streaming restore's RAM ladder (spec §3 / task 4): the admit boundary with the streaming
   # composition, the reclaim cascade running at most once per restore, and the refusal's wording.
   # The ladder's own TU keeps the abort test's link set (shared_kv_pool + the CUDA stubs) out.
@@ -317,6 +321,7 @@ if(STRATA_BUILD_CONVERSATION_TESTS)
                                                 src/core/conversation_file.cpp)
   target_include_directories(session_stream_admit_test PRIVATE include)
   add_test(NAME session_stream_admit_test COMMAND session_stream_admit_test)
+  if(STRATA_WITH_LOOP_BUILD)
     add_executable(loop_adapter_test src/kernels/loop_adapter_test.cpp src/core/conversation_file.cpp)
     target_include_directories(loop_adapter_test PRIVATE include)
     target_compile_features(loop_adapter_test PRIVATE cxx_std_17)

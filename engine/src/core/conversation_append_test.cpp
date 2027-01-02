@@ -184,7 +184,7 @@ void header_v3_tests() {
     uint32_t ver, size;
     std::memcpy(&ver, h + 8, 4);
     std::memcpy(&size, h + 12, 4);
-    check(ver == 3, "v3 header version 3");
+    check(ver == 4, "v3 header version 4 (0248 renumbering: the chain log rides 4, clear of upstream's staged version 3)");
     check(size == 64, "v3 header size 64");
     uint64_t root;
     std::memcpy(&root, h + 32, 8);
@@ -263,7 +263,7 @@ struct SynthFile {
 };
 
 SynthFile build_v3(const SessionFileIdentity& id, const std::vector<int>& region_sizes,
-                   const SessionHeaderV3* header_override = nullptr, uint8_t version = 3) {
+                   const SessionHeaderV3* header_override = nullptr, uint8_t version = 4) {  // 4: the chain header's number in this chain (0248 renumbering)
     SynthFile f;
     SessionHasher h(0);
     uint64_t chain = trailer_genesis_chain(id);
@@ -466,9 +466,9 @@ void validator_tests() {
 
     // Not a session file / v2 header: refused.
     {
-        SynthFile v2ish = build_v3(id, {900}, nullptr, 2);
+        SynthFile v2ish = build_v3(id, {900}, nullptr, 2);  // a foreign header number: 2 is nobody's format in this chain (1=v1, 3=staged, 4=chain)
         current_bytes = v2ish.bytes;
-        check(!read_checks(uniq("v2"), id, out, error), "the v3 validator refuses a v2 header");
+        check(!read_checks(uniq("v2"), id, out, error), "the v3 validator refuses a foreign header version");
     }
     {
         current_bytes.assign(1024, 0x5A);
@@ -569,7 +569,7 @@ void v3_write_tests() {
         check(session_file_write(p.string(), conv, id, bytes, error, opt), "full v3 write (captured image)");
         const auto f = slurp_bin(p);
         check(bytes == f.size(), "v3 write reports the file size");
-        check(f[8] == 3 && f[9] == 0, "v3 file carries version 3");
+        check(f[8] == 4 && f[9] == 0, "v3 file carries version 4 (0248 renumbering: the chain header number)");
         check(f.size() % 512 == 64, "v3 group+trailer is padded to 512");
 
         std::vector<SessionCheckpoint> cps;
@@ -614,14 +614,15 @@ void v3_write_tests() {
         if (seed == 1) first_file = f;  // keep one fixture for the truncation checks
     }
 
-    // Same fixture with the flag off: exact v2 output, which the v3 validator refuses.
+    // Same fixture with the flag off: the plain v1 output (this chain's kVersion=1, v0.2.48's number; the fork
+    // chain's flag-off number 2 never lands here), which the v3 validator refuses.
     {
         const SavedConversation conv = make_conv(1);
         const fs::path p = uniq("v2mode");
         size_t bytes = 0;
-        check(session_file_write(p.string(), conv, id, bytes, error), "flag-off write stays v2");
+        check(session_file_write(p.string(), conv, id, bytes, error), "flag-off write stays the plain format");
         const auto f = slurp_bin(p);
-        check(f[8] == 2, "flag-off file carries version 2");
+        check(f[8] == 1 && f[9] == 0, "flag-off file carries version 1 (v0.2.48's kVersion)");
         std::vector<SessionCheckpoint> cps;
         check(!session_file_checkpoints(p.string(), id, cps, error), "the v3 validator refuses the v2 file");
     }

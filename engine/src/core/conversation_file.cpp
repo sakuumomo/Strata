@@ -958,6 +958,17 @@ void put_checkpoint(Out& o, const ConversationCheckpoint& c) {
     o.u64(c.used);
 }
 
+// The chain framing's full checkpoint record: the same fields plus the stage-parts tail (adjudicate-append-0248
+// §7 note b: the cross-format asymmetry - upstream's v1/v3 records have no stage-parts tail and are read by the
+// plain get_checkpoint; a chain record always carries the count, even 0, and is read by the chain-framing
+// get_checkpoint below, whose expected_parts is the preamble's stage table.  A part's own tail is 0: the framing
+// is one level deep, by format).
+void put_checkpoint_v3(Out& o, const ConversationCheckpoint& c) {
+    put_checkpoint(o, c);
+    o.u64(c.stage_parts.size());
+    for (const auto& p : c.stage_parts) put_checkpoint_v3(o, p);
+}
+
 // One stage block: geometry, layer range, cvec, the live state, the checkpoint chain, and the K/V.  `sources`
 // supplies this stage's K/V as streamed sources; when null the K/V is taken from s.kv (the captured image).
 void put_stage(Out& o, const SavedConversation& s, const std::vector<SessionKvSource>* sources = nullptr) {
@@ -1054,7 +1065,7 @@ void put_group_v3(Out& o, const SavedConversation& s, const std::vector<SessionK
     }
     put_live_v3(o, s.live);
     o.u64(s.checkpoints.size());
-    for (const auto& c : s.checkpoints) put_checkpoint(o, c);  // whole record: counts AND data (identity can switch)
+    for (const auto& c : s.checkpoints) put_checkpoint_v3(o, c);  // whole record: counts AND data (identity can switch)
     if (sources) {
         for (size_t j = 0; j < sources->size(); ++j) {
             const auto& k = (*sources)[j];
@@ -1168,7 +1179,7 @@ struct In {
     }
 };
 
-bool get_checkpoint(In& in, ConversationCheckpoint& c) {
+bool get_checkpoint(In& in, ConversationCheckpoint& c) {  // upstream v1/v3 record framing (no parts tail)
     if (!in.vec(c.ids, in.limits.max_tokens)) return false;
     uint64_t n = 0;
     if (!in.count(n, 16, in.limits.max_tokens)) return false;
@@ -1220,7 +1231,6 @@ bool get_checkpoint(In& in, ConversationCheckpoint& c, uint64_t expected_parts,
     }
     return true;
 }
-}
 
 // Reads one stage block.  The caller has set in.state_bytes / in.kv_bytes to this stage's bounds (null = stage 0's
 // top-level limits).  `want_range` (if non-null) is this stage's expected [lo, hi); `kv_layers` bounds its K/V count.
@@ -1229,7 +1239,7 @@ bool get_checkpoint(In& in, ConversationCheckpoint& c, uint64_t expected_parts,
 // the next — the image's kv stays empty and the parse's peak is one layer, not the file.  The whole-image
 // path (no hook) is byte-for-byte the parse it always was.
 bool get_stage(In& in, SavedConversation& s, const std::pair<int64_t, int64_t>* want_range, uint64_t kv_layers,
-                 const std::function<bool(const ConversationKv&, uint64_t)>& kv_hook = {}) {
+               const std::function<bool(const ConversationKv&, uint64_t)>& kv_hook = {}) {
     for (auto& g : s.geometry) if (!in.i64(g)) return false;
     // checked before any state array is read: a file of another geometry allocates nothing
     if (in.limits.geometry && *in.limits.geometry != s.geometry)
@@ -1247,7 +1257,7 @@ bool get_stage(In& in, SavedConversation& s, const std::pair<int64_t, int64_t>* 
     // stage always carries the conversation's ids, so 72 is the bound that holds for every file the writer produces.
     if (!in.count(n, 72, in.limits.max_checkpoints)) return false;
     s.checkpoints.resize((size_t) n);
-    for (auto& c : s.checkpoints) if (!get_checkpoint(in, c)) return false;
+    for (auto& c : s.checkpoints) if (!get_checkpoint(in, c)) return false;  // upstream v1/v3 record framing (no parts tail)
     if (!in.count(n, 96, kv_layers)) return false;
     if (kv_hook) {
         ConversationKv tmp;
@@ -1844,7 +1854,17 @@ bool write_impl(const std::string& path, const SavedConversation& image,
                 SessionStatus& st) {
     st = {};
     st.error = SessionError::invalid;   // refusals before any disk access
-    if (has_stage_parts(image)) { error = "session file: layer-split state cannot be saved"; return false; }
+    // Replay wiring (train shape, adjudicate-append-0248 §7 note b): upstream's refusal is a statement about
+    // upstream's payload framings - put_checkpoint/put_stage have no room for a stage-parts tail, so a checkpoint
+    // carrying split parts cannot round-trip through the v1 or the staged payload.  This chain's framing has that
+    // room (put_live_v3 and put_checkpoint_v3 emit the tail; the chain-framing get_checkpoint reads it back against
+    // the preamble's stage table), so a chain write of a split-era image is exactly what its own reader accepts -
+    // and only the chain format RECORDS a stage table: the v1 and staged payloads carry neither the parts nor the
+    // table, so an image carrying either rides the chain format or is refused here, never written without it.
+    if (has_stage_parts(image) && !opt.use_v3) { error = "session file: layer-split state cannot be saved"; return false; }
+    if (!image.stage_table.empty() && !opt.use_v3) {
+        error = "session file: a stage table is recorded only by the append-log format"; return false;
+    }
     // A split image must be given K/V for every stage (stage 0 plus each later stage), never fewer: a shorter list
     // would silently drop a stage's K/V.  This is the last line of defence against silent truncation.
     if (kv_stages && kv_stages->size() != image.stage_images.size() + 1) {
@@ -2683,13 +2703,15 @@ bool read_v3_streaming(const std::string& path, const SessionFileIdentity& id, S
 // `raw`/`f` are the caller's (FileSource holds the RawFile by reference; it is constructed before
 // the open, which the sequence never depended on).  `v3` says the header is a genuine v3 one: the
 // caller dispatches to its format reader (which opens its own descriptors); on the v2 path the
-// parsed `payload` and the opened `f` continue the read.
+// parsed `payload` and the opened `f` continue the read.  `version` is the header's format version, read out for
+// the caller's payload parser (the header block is parsed exactly once, in this shared validator).
 bool session_open_validated(const std::string& path, const SessionFileIdentity& id, RawFile& raw, FileSource& f,
                             std::string& error, const SessionReadLimits& limits, SessionStatus& st,
-                            uint64_t& size, uint64_t& payload, bool& v3) {
+                            uint64_t& size, uint64_t& payload, bool& v3, uint32_t& version) {
     size = 0;
     payload = 0;
     v3 = false;
+    version = 0;
     if (!raw.open_session(path, size)) {
         st.error = raw.refused() ? SessionError::invalid : raw.kind();
         error = "session file: " + path + ": " + raw.error();
@@ -2708,7 +2730,7 @@ bool session_open_validated(const std::string& path, const SessionFileIdentity& 
     f.expected = size;
     uint8_t h[kHeader];
     if (!f.read(h, kHeader)) { st.error = f.kind(); error = "session file: header read error: " + f.error(); return false; }
-    uint32_t version = 0, hsize = 0;
+    uint32_t hsize = 0;
     uint64_t model = 0, config = 0, r0 = 0, r1 = 0, hh = 0;
     std::memcpy(&version, h + 8, 4); std::memcpy(&hsize, h + 12, 4);
     std::memcpy(&model, h + 16, 8); std::memcpy(&config, h + 24, 8); std::memcpy(&payload, h + 32, 8);
@@ -2717,7 +2739,7 @@ bool session_open_validated(const std::string& path, const SessionFileIdentity& 
     if (version == kVersion3) {
         uint64_t root32 = 0;
         std::memcpy(&root32, h + 32, 8);
-        if (root32 == session_hash64(h, 32, 0)) { v3 = true; return true; }  // a genuine v3 header never reaches the v2 parse
+        if (root32 == session_hash64(h, 32, 0)) { v3 = true; return true; }  // a genuine v4 header never reaches the v2 parse
         // this chain's version 4 riding a malformed header: falls through to the "unsupported version" refusal below
     }
     if (hh != session_hash64(h, 56, 0)) { error = "session file: header checksum mismatch"; return false; }
@@ -2745,7 +2767,8 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     FileSource f(raw);
     uint64_t size = 0, payload = 0;
     bool v3 = false;
-    if (!session_open_validated(path, id, raw, f, error, limits, st, size, payload, v3)) return false;
+    uint32_t version = 0;
+    if (!session_open_validated(path, id, raw, f, error, limits, st, size, payload, v3, version)) return false;
     if (v3) return read_v3(path, id, image, bytes, error, limits, st);
     if (limits.admit) {
         std::string why;
@@ -3262,7 +3285,8 @@ bool read_stream_impl(const std::string& path, const SessionFileIdentity& id, Sa
     FileSource f(raw);
     uint64_t size = 0, payload = 0;
     bool v3 = false;
-    if (!session_open_validated(path, id, raw, f, error, limits, st, size, payload, v3)) return false;
+    uint32_t version = 0;
+    if (!session_open_validated(path, id, raw, f, error, limits, st, size, payload, v3, version)) return false;
     if (v3) return read_v3_streaming(path, id, small, kv_layer, bytes, error, limits, st);
     // The bounded preflight: asked ONCE, before any payload allocation — the streaming parse's
     // peak does not accumulate (one layer at a time, spec §3). A bounded path without a bounded
@@ -3285,7 +3309,7 @@ bool read_stream_impl(const std::string& path, const SessionFileIdentity& id, Sa
     // them against the runtime before the first pool write (spec §1).  A failed read leaves `small`
     // partially filled — the contract says it must not be used.
     In in{&f, SessionHasher(0), payload, error, limits};
-    if (!get_payload(in, small, kv_layer)) {
+    if (!get_payload(in, small, version, kv_layer)) {
         st.error = in.kind;
         return false;
     }

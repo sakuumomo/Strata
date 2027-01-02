@@ -1423,7 +1423,7 @@ int main() {
             const fs::path v3 = dir / "v3-shaped.bin";
             std::vector<char> b(64 + 4096 + 16, 0);
             std::memcpy(b.data(), "STRSESS\x01", 8);   // the magic carries the format generation byte
-            const uint32_t version = 3;
+            const uint32_t version = 4;  // 0248 renumbering: the chain header rides 4 in this chain (3 is upstream's staged format)
             std::memcpy(b.data() + 8, &version, 4);
             const uint32_t hsize = 64;
             std::memcpy(b.data() + 12, &hsize, 4);

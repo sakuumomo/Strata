@@ -26,6 +26,11 @@ namespace {
     std::abort();
 }
 }  // namespace
+// (0248 view ruling, WATERMARK family, adopted for train: in the device flavors this test links
+// strata_engine, which supplies every entry point for real and injects the hip_compat shim - local
+// stubs would collide with that shim, so they exist only for a CPU registration, where the link set
+// has no engine library.  Never reached either way.)
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_USE_CUDA)
 extern "C" {
 cudaError_t cudaGetDevice(int* d) { stub_hit("cudaGetDevice"); }
 cudaError_t cudaSetDevice(int) { stub_hit("cudaSetDevice"); }
@@ -41,6 +46,7 @@ cudaError_t cudaMemcpyAsync(void*, const void*, size_t, cudaMemcpyKind, cudaStre
 }
 cudaError_t cudaMemset(void*, int, size_t) { stub_hit("cudaMemset"); }
 }
+#endif
 
 namespace {
 int checks = 0;
